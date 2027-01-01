@@ -1,0 +1,53 @@
+name: Build, verify and deploy gallery
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: gallery-pages
+  cancel-in-progress: true
+jobs:
+  gallery:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - name: Download CC0 models
+        run: |
+          mkdir dist
+          cp index.html dist/
+          for slug in egyptian-man-in-galabeya egyptian-woman-in-galabeya ethiopian-woman-in-habesha-dress ghanaian-man-in-kente-cloth kenyan-woman-in-kitenge-dress moroccan-man-in-djellaba moroccan-woman-in-kaftan nigerian-man-in-agbada nigerian-woman-in-ankara-dress african-woman-in-traditional-dress; do
+            curl -fLsS --retry 3 "https://mint.gg/free-3d-models/download/$slug.glb" -o "dist/$slug.glb"
+            test "$(head -c 4 "dist/$slug.glb")" = glTF
+          done
+      - name: Verify all 50 entries
+        run: |
+          npm install --no-save playwright@1.51.1
+          npx playwright install --with-deps chromium
+          python3 -m http.server 8000 -d dist &
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright';
+          const browser=await chromium.launch({args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+          try {
+            const page=await browser.newPage({viewport:{width:390,height:844}});
+            page.on('pageerror',e=>console.error(e));
+            await page.goto('http://localhost:8000/');
+            await page.waitForFunction(()=>typeof window.verifyGallery==='function',{},{timeout:60000});
+            const results=await page.evaluate(()=>window.verifyGallery());
+            console.log(JSON.stringify(results,null,2));
+            if(results.length!==50||!results.every(r=>r.ok)) process.exitCode=1;
+            else console.log('50/50 non-black WebGL renders and PNG encodings');
+          } finally {await browser.close()}
+          JS
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - uses: actions/deploy-pages@v4
+        id: deploy
